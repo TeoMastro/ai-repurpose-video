@@ -105,7 +105,20 @@ def detect_webcam_region(video_path: str) -> tuple[int, int, int, int]:
         if config.WEBCAM_MIN_AREA_FRACTION <= frac <= config.WEBCAM_MAX_AREA_FRACTION:
             candidates.append((bx, by, bw, bh, area))
 
-    candidates.sort(key=lambda c: c[4], reverse=True)
+    # Score by corner proximity: prefer candidates anchored to a frame edge
+    scored = []
+    for cand in candidates:
+        bx, by, bw, bh, area = cand
+        cs = _corner_score(bx, by, bw, bh, frame_w, frame_h,
+                           config.WEBCAM_CORNER_TOLERANCE)
+        scored.append((cand, cs))
+
+    anchored = [(c, s) for c, s in scored if s >= config.WEBCAM_CORNER_MIN_SCORE]
+    floating = [(c, s) for c, s in scored if s < config.WEBCAM_CORNER_MIN_SCORE]
+    # Within each group, sort by area descending
+    anchored.sort(key=lambda t: t[0][4], reverse=True)
+    floating.sort(key=lambda t: t[0][4], reverse=True)
+    candidates = [c for c, _ in anchored + floating]
 
     if not candidates:
         raise RuntimeError(
@@ -153,6 +166,20 @@ def detect_webcam_region(video_path: str) -> tuple[int, int, int, int]:
         f"x={rx}, y={ry}, w={rw}, h={rh}"
     )
     return refined
+
+
+def _corner_score(
+    bx: int, by: int, bw: int, bh: int,
+    frame_w: int, frame_h: int, tolerance: int,
+) -> float:
+    """Score how well a bounding box is anchored to a frame corner (0.0–1.0)."""
+    dist_left = bx
+    dist_right = frame_w - (bx + bw)
+    dist_top = by
+    dist_bottom = frame_h - (by + bh)
+    x_score = max(0.0, 1.0 - min(dist_left, dist_right) / tolerance)
+    y_score = max(0.0, 1.0 - min(dist_top, dist_bottom) / tolerance)
+    return x_score * y_score
 
 
 def _refine_to_corner(

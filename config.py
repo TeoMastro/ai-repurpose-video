@@ -32,6 +32,8 @@ WEBCAM_CLOSE_KERNEL_SIZE = 31       # morphological close kernel
 WEBCAM_OPEN_KERNEL_SIZE = 21        # morphological open kernel
 WEBCAM_FACE_MODEL = "blaze_face_short_range.tflite"
 WEBCAM_FACE_MIN_CONFIDENCE = 0.5    # MediaPipe face detection threshold
+WEBCAM_CORNER_TOLERANCE = 30        # max px from frame edge to count as anchored
+WEBCAM_CORNER_MIN_SCORE = 0.3       # minimum corner score to be "anchored"
 
 # --- Whisper ---
 WHISPER_MAX_FILE_SIZE_MB = 25
