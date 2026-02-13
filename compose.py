@@ -5,6 +5,8 @@ import os
 from moviepy import VideoFileClip, CompositeVideoClip
 
 import config
+import cv2
+import numpy as np
 
 
 def compose_clip(
@@ -83,7 +85,34 @@ def compose_clip(
         screen_crop_w = int(screen_crop_h * target_aspect)
 
     # Center horizontally within the available screen area
-    screen_crop_x += (screen_avail_w - screen_crop_w) // 2
+    # screen_crop_x += (screen_avail_w - screen_crop_w) // 2
+
+    # --- SMART STATIC CROP ---
+    # Find the most "interesting" horizontal slice of the available column.
+    # We analyze a frame from the middle of the clip.
+    mid_t = (end - start) / 2
+    try:
+        # Get frame at mid point (relative time)
+        # Note: source is already subclipped, so relative time
+        frame = source.get_frame(mid_t)
+        
+        # We need to analyze ONLY the available column
+        # Crop frame to (screen_crop_x, 0, screen_crop_x+screen_avail_w, src_h)
+        # Note: `screen_crop_x` currently holds the START of the column (0 or wx+ww)
+        col_start_x = screen_crop_x 
+        col_frame = frame[:, col_start_x:col_start_x + screen_avail_w]
+        
+        # Find best offset within this column
+        # We need a window of width `screen_crop_w`
+        best_offset_x = _find_best_crop_offset(col_frame, screen_crop_w)
+        
+        # Apply offset
+        screen_crop_x += best_offset_x
+        print(f"[INFO] Smart Crop: Selected offset {best_offset_x} (out of {screen_avail_w})")
+        
+    except Exception as e:
+        print(f"[WARN] Smart Crop failed ({e}), falling back to center.")
+        screen_crop_x += (screen_avail_w - screen_crop_w) // 2
 
     # Center vertically
     screen_crop_y = (src_h - screen_crop_h) // 2
@@ -126,3 +155,32 @@ def compose_clip(
 
     print(f"[INFO] Clip saved: {output_path}")
     return output_path
+
+
+def _find_best_crop_offset(img_rgb: np.ndarray, crop_w: int) -> int:
+    """Find the horizontal offset that maximizes edge density."""
+    h, w, _ = img_rgb.shape
+    
+    if crop_w >= w:
+        return 0
+        
+    gray = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2GRAY)
+    
+    # Sobel Edge Detection
+    sobel_x = cv2.Sobel(gray, cv2.CV_64F, 1, 0, ksize=3)
+    sobel_y = cv2.Sobel(gray, cv2.CV_64F, 0, 1, ksize=3)
+    magnitude = cv2.magnitude(sobel_x, sobel_y)
+    
+    # Project density to X-axis (sum vertical columns)
+    # result shape: (w,)
+    col_sums = np.sum(magnitude, axis=0)
+    
+    # Sliding window sum using convolution
+    # We want to find index 'i' that maximizes sum(col_sums[i : i+crop_w])
+    window = np.ones(crop_w)
+    # mode='valid' means the output consists only of those elements 
+    # where the kernel fully overlaps with the input array.
+    max_sums = np.convolve(col_sums, window, mode='valid')
+    
+    best_offset = np.argmax(max_sums)
+    return int(best_offset)
