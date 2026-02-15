@@ -122,20 +122,36 @@ def _retrieve_top_k(
 
     Returns segments sorted by timestamp (ascending).
     """
-    texts = [seg["text"].strip() for seg in segments]
+    # Filter out segments with empty text (the embeddings API rejects empty strings)
+    valid_mask = []
+    texts = []
+    for seg in segments:
+        t = seg["text"].strip()
+        if t:
+            valid_mask.append(True)
+            texts.append(t)
+        else:
+            valid_mask.append(False)
 
-    # Batch embed all segment texts + the prompt in a single API call
+    # Build a mapping from valid-index back to original-index
+    valid_to_orig = [i for i, v in enumerate(valid_mask) if v]
+
+    # Embed in batches to avoid API token limits
+    BATCH_SIZE = 100
     all_texts = texts + [prompt]
     print(f"[INFO] Embedding {len(texts)} segments + query...")
-    response = client.embeddings.create(
-        model=config.EMBEDDING_MODEL,
-        input=all_texts,
-    )
+    all_embeddings: list[list[float]] = []
+    for i in range(0, len(all_texts), BATCH_SIZE):
+        batch = all_texts[i : i + BATCH_SIZE]
+        response = client.embeddings.create(
+            model=config.EMBEDDING_MODEL,
+            input=batch,
+        )
+        all_embeddings.extend([item.embedding for item in response.data])
 
     # Extract vectors
-    embeddings = [item.embedding for item in response.data]
-    segment_vectors = np.array(embeddings[:-1])  # all except last
-    query_vector = np.array(embeddings[-1])       # last one is the prompt
+    segment_vectors = np.array(all_embeddings[:-1])  # all except last
+    query_vector = np.array(all_embeddings[-1])       # last one is the prompt
 
     # Normalize for cosine similarity
     segment_norms = np.linalg.norm(segment_vectors, axis=1, keepdims=True)
@@ -144,12 +160,15 @@ def _retrieve_top_k(
 
     # Cosine similarity
     similarities = segment_vectors @ query_vector
-    top_indices = np.argsort(similarities)[-top_k:][::-1]  # descending
+    top_valid_indices = np.argsort(similarities)[-top_k:][::-1]  # descending
+
+    # Map back to original segment indices
+    top_indices = [valid_to_orig[vi] for vi in top_valid_indices]
 
     # Log top matches
     for rank, idx in enumerate(top_indices):
         t = _format_time(segments[idx]["start"])
-        score = similarities[idx]
+        score = similarities[top_valid_indices[rank]]
         preview = segments[idx]["text"].strip()[:60]
         print(f"  #{rank + 1} [{t}] (score={score:.3f}) {preview}...")
 
@@ -159,7 +178,7 @@ def _retrieve_top_k(
     expanded_indices = set()
     for idx in top_indices:
         for offset in range(-neighbor_window, neighbor_window + 1):
-            neighbor = int(idx) + offset
+            neighbor = idx + offset
             if 0 <= neighbor < len(segments):
                 expanded_indices.add(neighbor)
 
