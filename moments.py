@@ -1,7 +1,8 @@
-"""GPT-based moment/clip detection from transcript."""
+"""Moment/clip detection from transcript using embedding retrieval + GPT selection."""
 
 import json
 
+import numpy as np
 from openai import OpenAI
 
 import config
@@ -14,7 +15,13 @@ def find_moment(
     min_duration: float = config.MIN_CLIP_DURATION,
     max_duration: float = config.MAX_CLIP_DURATION,
 ) -> dict:
-    """Use GPT to find the best clip moment matching the user's prompt.
+    """Use embedding search + GPT to find the best clip moment matching the prompt.
+
+    Pipeline:
+      1. Embed all transcript segments + user prompt
+      2. Cosine similarity to find top-K most relevant segments
+      3. Send only the top-K candidates (sorted by timestamp) to GPT
+      4. GPT picks the best start/end time range
 
     Args:
         transcript: Dict with 'text' and 'segments' from transcription.
@@ -26,47 +33,51 @@ def find_moment(
     Returns:
         Dict with 'title', 'start', 'end', 'reason' keys.
     """
-    # Format transcript for the GPT prompt
-    # Use segments if available, otherwise fall back to full text
-    if transcript["segments"]:
-        formatted_segments = _format_segments(transcript["segments"])
+    client = OpenAI(api_key=config.OPENAI_API_KEY)
+
+    segments = transcript.get("segments", [])
+
+    if segments:
+        # Stage 1: Retrieve top-K candidates via embedding similarity
+        candidates = _retrieve_top_k(client, segments, prompt, config.MOMENT_TOP_K)
+        formatted_candidates = _format_segments(candidates)
+        print(f"[INFO] Retrieved {len(candidates)} candidate segments via embedding search")
     else:
-        formatted_segments = transcript["text"]
+        formatted_candidates = transcript["text"]
         print("[WARN] No timestamped segments available, using full text. "
               "Timestamps in the result may be approximate.")
 
-    system_message = f"""You are a video editor AI. You analyze video transcripts to find specific moments matching the user's request.
+    # Stage 2: GPT selection from candidates
+    system_message = f"""You are an expert video editor AI. You receive a set of PRE-FILTERED transcript segments that are the most relevant to the user's request.
 
-Given a transcript with timestamps, find the SINGLE BEST moment that DIRECTLY matches what the user asked for.
+Your task is to select the best continuous time range for a video clip from these candidates.
 
-CRITICAL RULES:
-- You MUST find the part of the transcript that specifically matches the user's request. Do NOT default to the introduction or beginning of the video.
-- The clip MUST be between {min_duration} and {max_duration} seconds long.
-- Start and end times must align with natural speech boundaries (sentence starts/ends).
-- The moment should be self-contained and make sense without additional context.
-- If the user asks for "the part where I explain X", find where X is actually discussed in the transcript — look for keywords and topic matches, NOT just the first segment.
+INSTRUCTIONS:
+1. The candidates are already sorted by timestamp. Look for consecutive segments that together form a complete, coherent explanation of the requested topic.
+2. The clip MUST be between {min_duration} and {max_duration} seconds.
+3. Set the start time at the beginning of the first relevant segment and the end time at the end of the last relevant segment.
+4. Avoid starting mid-sentence. Include enough context for the clip to be self-contained.
 
-Respond with ONLY valid JSON in this exact format:
+Respond with ONLY valid JSON in this format:
 {{
-    "title": "short_descriptive_title_for_filename",
-    "start": <start_time_in_seconds>,
-    "end": <end_time_in_seconds>,
-    "reason": "quote the specific words from the transcript that prove this is the right moment"
-}}
+    "title": "short_snake_case_filename",
+    "start": <float_seconds>,
+    "end": <float_seconds>,
+    "reason": "concise explanation of why this segment best matches the request"
+}}"""
 
-The title should be lowercase with underscores, suitable for a filename (no spaces or special characters)."""
+    user_message = f"""Here are the most relevant transcript segments (sorted by timestamp):
 
-    user_message = f"""Here is the full transcript with timestamps:
+{formatted_candidates}
 
-{formatted_segments}
+---
+USER REQUEST: "{prompt}"
+---
 
-User's request: {prompt}
+Select the best continuous time range (between {min_duration}s and {max_duration}s) from the candidates above.
+"""
 
-IMPORTANT: Search through the ENTIRE transcript to find where this topic is specifically discussed. Do NOT pick the introduction or beginning unless that is genuinely where the topic appears. Find the single best moment (between {min_duration}s and {max_duration}s) that matches this request."""
-
-    client = OpenAI(api_key=config.OPENAI_API_KEY)
-
-    print("[INFO] Asking GPT to find the best moment...")
+    print("[INFO] Asking GPT to select the best moment from candidates...")
     response = client.chat.completions.create(
         model=config.GPT_MODEL,
         messages=[
@@ -95,6 +106,68 @@ IMPORTANT: Search through the ENTIRE transcript to find where this topic is spec
     print(f"[INFO] Reason: {moment['reason']}")
 
     return moment
+
+
+# ---------------------------------------------------------------------------
+# Embedding retrieval helpers
+# ---------------------------------------------------------------------------
+
+def _retrieve_top_k(
+    client: OpenAI,
+    segments: list[dict],
+    prompt: str,
+    top_k: int,
+) -> list[dict]:
+    """Retrieve the top-K most relevant segments using embedding cosine similarity.
+
+    Returns segments sorted by timestamp (ascending).
+    """
+    texts = [seg["text"].strip() for seg in segments]
+
+    # Batch embed all segment texts + the prompt in a single API call
+    all_texts = texts + [prompt]
+    print(f"[INFO] Embedding {len(texts)} segments + query...")
+    response = client.embeddings.create(
+        model=config.EMBEDDING_MODEL,
+        input=all_texts,
+    )
+
+    # Extract vectors
+    embeddings = [item.embedding for item in response.data]
+    segment_vectors = np.array(embeddings[:-1])  # all except last
+    query_vector = np.array(embeddings[-1])       # last one is the prompt
+
+    # Normalize for cosine similarity
+    segment_norms = np.linalg.norm(segment_vectors, axis=1, keepdims=True)
+    segment_vectors = segment_vectors / segment_norms
+    query_vector = query_vector / np.linalg.norm(query_vector)
+
+    # Cosine similarity
+    similarities = segment_vectors @ query_vector
+    top_indices = np.argsort(similarities)[-top_k:][::-1]  # descending
+
+    # Log top matches
+    for rank, idx in enumerate(top_indices):
+        t = _format_time(segments[idx]["start"])
+        score = similarities[idx]
+        preview = segments[idx]["text"].strip()[:60]
+        print(f"  #{rank + 1} [{t}] (score={score:.3f}) {preview}...")
+
+    # Expand: include neighboring segments (±NEIGHBOR_WINDOW) around each hit
+    # This ensures multi-segment explanations aren't cut off
+    neighbor_window = 2
+    expanded_indices = set()
+    for idx in top_indices:
+        for offset in range(-neighbor_window, neighbor_window + 1):
+            neighbor = int(idx) + offset
+            if 0 <= neighbor < len(segments):
+                expanded_indices.add(neighbor)
+
+    print(f"[INFO] Expanded {len(top_indices)} hits → {len(expanded_indices)} segments (±{neighbor_window} neighbors)")
+
+    # Sort by timestamp before returning to GPT
+    sorted_indices = sorted(expanded_indices, key=lambda i: segments[i]["start"])
+    return [segments[i] for i in sorted_indices]
 
 
 def _format_segments(segments: list[dict]) -> str:

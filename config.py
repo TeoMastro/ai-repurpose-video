@@ -8,7 +8,7 @@ load_dotenv()
 
 # --- API Settings ---
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
-WHISPER_MODEL = "gpt-4o-transcribe"
+WHISPER_MODEL = "whisper-1"
 GPT_MODEL = "gpt-5.2"
 
 # --- Output Frame ---
@@ -37,6 +37,10 @@ WEBCAM_CORNER_MIN_SCORE = 0.3       # minimum corner score to be "anchored"
 
 # --- Whisper ---
 WHISPER_MAX_FILE_SIZE_MB = 25
+
+# --- Moment Detection ---
+EMBEDDING_MODEL = "text-embedding-3-small"
+MOMENT_TOP_K = 10  # number of candidate segments to retrieve before GPT selection
 
 # --- Default Prompt ---
 DEFAULT_MOMENT_PROMPT = (

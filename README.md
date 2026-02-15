@@ -1,13 +1,13 @@
 # AI Video Repurposer
 
-Convert long-form screen recordings (with webcam overlay) into short-form vertical clips (1080x1920) — similar to Opus Clip / Vizard.ai.
+AI Video Repurposer is a command-line tool that automatically converts long-form screen recordings (with a webcam overlay) into short-form vertical clips (1080×1920) ready for YouTube Shorts, TikTok, or Instagram Reels. Point it at a recording, describe what you're looking for (e.g., *"the part where I explain RAG pipelines"*), and it will transcribe the audio, find the matching moment using semantic search, and compose a polished vertical clip — webcam on top, screen content on bottom — all in a single command.
 
 ## How It Works
 
-1. **Webcam Detection** — Automatically detects the webcam overlay region using boundary edge scoring (anchors candidates to frame corners, measures gradient contrast along inner edges)
-2. **Transcription** — Extracts audio and transcribes with OpenAI Whisper API
-3. **Moment Detection** — Uses GPT-4o to find the most engaging moment matching your prompt
-4. **Composition** — Creates a vertical clip with webcam on top, centered screen content on bottom
+1. **Webcam Detection** — Detects the webcam overlay using temporal motion variance (pixels that move = the speaker), morphological filtering to form a blob, Sobel edge refinement for pixel-precise boundaries, and MediaPipe face verification to confirm it's a real webcam
+2. **Transcription** — Extracts audio and transcribes with OpenAI Whisper, producing timestamped segments
+3. **Moment Detection** — Two-stage pipeline: embeds all transcript segments using `text-embedding-3-small`, retrieves the top-K most relevant via cosine similarity (with neighbor expansion), then asks GPT to select the best continuous time range from those candidates
+4. **Composition** — Creates a vertical clip with the webcam on top and a smart-cropped screen region on bottom (uses Sobel edge density to find the most visually interesting area)
 
 ## Requirements
 
@@ -55,18 +55,3 @@ python main.py path/to/recording.mp4 --min-duration 20 --max-duration 45
 ## Output
 
 Clips are saved to the `output/` directory as 1080x1920 H.264/AAC MP4 files, ready for YouTube Shorts, TikTok, or Instagram Reels.
-
-## Project Structure
-
-```
-ai-repurpose-video/
-├── main.py             # CLI entry point
-├── pipeline.py         # Pipeline orchestration
-├── detect_webcam.py    # Webcam detection (boundary edge scoring)
-├── transcribe.py       # Audio extraction + Whisper
-├── moments.py          # GPT moment detection
-├── compose.py          # Video composition
-├── config.py           # Configuration constants
-├── requirements.txt    # Python dependencies
-└── output/             # Generated clips
-```

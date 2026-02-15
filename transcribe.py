@@ -62,8 +62,8 @@ def _transcribe_file(client: OpenAI, audio_path: str) -> dict:
         response = client.audio.transcriptions.create(
             model=config.WHISPER_MODEL,
             file=f,
-            response_format="json",
-            timestamp_granularities=["word"],
+            response_format="verbose_json",
+            timestamp_granularities=["segment", "word"],
         )
 
     # Try segments first, then words, then fall back to empty
